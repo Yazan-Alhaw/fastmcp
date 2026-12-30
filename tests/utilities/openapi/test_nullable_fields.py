@@ -603,6 +603,78 @@ class TestNullableInputSchemaIntegration:
                 assert "nullable" not in bio_prop
                 assert bio_prop["type"] == ["string", "null"]
 
+    async def test_nullable_ref_end_to_end_from_openapi(self):
+        """Nullable $ref in requestBody and response should allow null end-to-end."""
+        spec = {
+            "openapi": "3.0.3",
+            "info": {"title": "Test", "version": "1.0.0"},
+            "paths": {
+                "/users": {
+                    "put": {
+                        "operationId": "update_user",
+                        "requestBody": {
+                            "required": True,
+                            "content": {
+                                "application/json": {
+                                    "schema": {"$ref": "#/components/schemas/User"}
+                                }
+                            },
+                        },
+                        "responses": {
+                            "200": {
+                                "description": "OK",
+                                "content": {
+                                    "application/json": {
+                                        "schema": {"$ref": "#/components/schemas/User"}
+                                    }
+                                },
+                            }
+                        },
+                    }
+                }
+            },
+            "components": {
+                "schemas": {
+                    "Address": {
+                        "type": "object",
+                        "properties": {"city": {"type": "string"}},
+                    },
+                    "User": {
+                        "type": "object",
+                        "required": ["name"],
+                        "properties": {
+                            "name": {"type": "string"},
+                            "address": {
+                                "$ref": "#/components/schemas/Address",
+                                "nullable": True,
+                            },
+                        },
+                    },
+                }
+            },
+        }
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(200, json={"name": "Alice", "address": None})
+
+        async with httpx2.AsyncClient(
+            base_url="https://api.example.com",
+            transport=httpx2.MockTransport(handler),
+        ) as http_client:
+            server = FastMCP.from_openapi(openapi_spec=spec, client=http_client)
+            async with Client(server) as client:
+                tools = await client.list_tools()
+                assert len(tools) == 1
+                address_prop = tools[0].input_schema["properties"]["address"]
+                assert "nullable" not in address_prop
+                assert {"type": "null"} in address_prop["anyOf"]
+
+                result = await client.call_tool(
+                    "update_user", {"name": "Alice", "address": None}
+                )
+                assert result.structured_content == {"name": "Alice", "address": None}
+                assert result.data.address is None
+
 
 class TestConvertNullableFieldMutation:
     """Test that _convert_nullable_field does not mutate its input."""
